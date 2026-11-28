@@ -17,6 +17,9 @@
 
   var started = Date.now();
   var sendLock = PregnutState.createSubmitLock();
+  // One logical message: once /api/contact has kept a copy, a retry of the same text only redoes
+  // the mail step instead of saving the message again.
+  var kept = null;
   form.addEventListener("submit", async function (event) {
     event.preventDefault();
     if (!sendLock.tryAcquire()) return;
@@ -28,11 +31,18 @@
       var name = (d.first + " " + d.last).trim(), msg = "Location: " + d.location + "\n\n" + d.message;
       var honeypot = !!(d.website && String(d.website).trim());
       // /api/contact keeps a copy (with its own timing and rate checks); the Worker emails admin@yuriystasyuk.com.
-      var saved = await fetch("/api/contact", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: name, email: d.email, topic: "General question", message: msg, page: "/contact/", website: d.website, started_at: String(started) }) });
-      var sb = await saved.json().catch(function () { return {}; });
-      var delivery = PregnutState.contactDelivery(saved.ok, sb, honeypot);
-      if (delivery === "error") throw new Error(sb.error || "Sorry, the message could not be sent. Please try again later.");
+      var sig = JSON.stringify([name, d.email, msg, d.website || ""]);
+      var delivery;
+      if (kept && kept.sig === sig) delivery = kept.delivery;
+      else {
+        kept = null;
+        var saved = await fetch("/api/contact", { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: name, email: d.email, topic: "General question", message: msg, page: "/contact/", website: d.website, started_at: String(started) }) });
+        var sb = await saved.json().catch(function () { return {}; });
+        delivery = PregnutState.contactDelivery(saved.ok, sb, honeypot);
+        if (delivery === "error") throw new Error(sb.error || "Sorry, the message could not be sent. Please try again later.");
+        kept = { sig: sig, delivery: delivery };
+      }
       // A filled honeypot is accepted quietly and is not mailed. A fast note has no id either, and is still mailed.
       if (delivery !== "quiet") {
         var res = await fetch("https://site-contact.ystasyuk.workers.dev", {
@@ -42,6 +52,7 @@
         var out = await res.json().catch(function () { return {}; });
         if (!res.ok || !out.ok) throw new Error(out.error || "Sorry, the message could not be sent. Please try again later.");
       }
+      kept = null;
       form.reset(); sync(); started = Date.now();
       status.textContent = "Thanks. Your message is on its way.";
     } catch (err) {
