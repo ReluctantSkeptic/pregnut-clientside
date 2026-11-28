@@ -54,13 +54,14 @@
     var q = normalize(query);
     if (!q) return [];
     var tokens = q.split(" ");
+    var stems = tokens.map(function (token) { return token.length > 3 ? token.replace(RE_ES, "") : token; });
     var hits = [];
     for (var i = 0; i < entries.length; i++) {
       var e = entries[i];
       var ok = true;
       for (var t = 0; t < tokens.length && ok; t++) {
         var token = tokens[t];
-        var stem = token.length > 3 ? token.replace(RE_ES, "") : token;
+        var stem = stems[t];
         ok = false;
         for (var w = 0; w < e.words.length; w++) {
           if (e.words[w].indexOf(token) === 0 || e.words[w].indexOf(stem) === 0) { ok = true; break; }
@@ -238,13 +239,29 @@
       return true;
     };
 
+    // While the index is still loading, any number of focus/input events wait for it together and
+    // render once, with whatever the field holds then. Closing cancels that pending render.
+    var waiting = false, wanted = false;
+    this.refresh = function () {
+      if (entries.length) { self.update(); return; }
+      wanted = true;
+      if (waiting) return;
+      waiting = true;
+      loadIndex().then(function () {
+        waiting = false;
+        if (wanted) { wanted = false; self.update(); }
+      }, function () { waiting = false; wanted = false; });
+    };
+    this.cancel = function () { wanted = false; };
+
     this.close = function () {
+      wanted = false;
       list.hidden = true;
       input.setAttribute("aria-expanded", "false");
       input.removeAttribute("aria-activedescendant");
     };
 
-    input.addEventListener("input", function () { loadIndex().then(self.update, function () {}); });
+    input.addEventListener("input", function () { self.refresh(); });
     input.addEventListener("keydown", function (ev) {
       if (ev.key === "ArrowDown") { move(1); ev.preventDefault(); }
       else if (ev.key === "ArrowUp") { move(-1); ev.preventDefault(); }
@@ -315,8 +332,8 @@
     // Focus inside the tap so phones raise the keyboard.
     s.input.focus({ preventScroll: true });
     if (seed) s.input.setSelectionRange(seed.length, seed.length);
-    loadIndex().then(s.suggest.update, function () {});
     s.suggest.update();
+    if (!entries.length) s.suggest.refresh();
     // The back button closes the sheet instead of leaving the page.
     // Opening an already-open sheet must not push a second history entry.
     if (!already) {
@@ -327,6 +344,7 @@
   function closeSheet(viaHistory) {
     if (!sheet || sheet.root.hidden) return;
     sheet.root.hidden = true;
+    sheet.suggest.cancel();
     sheet.input.blur();
     document.documentElement.classList.remove("is-searching");
     if (viaHistory && sheet.pushed) { sheet.pushed = false; history.back(); }
@@ -365,8 +383,8 @@
     input.addEventListener("focus", function () {
       dismiss.bump();
       if (phone.matches) { input.blur(); openSheet(input.value); return; }
-      loadIndex().then(suggest.update, function () {});
       suggest.update();
+      if (!entries.length) suggest.refresh();
     });
     input.addEventListener("blur", function () {
       var token = dismiss.current();

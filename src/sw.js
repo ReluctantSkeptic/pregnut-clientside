@@ -20,9 +20,18 @@ function cacheable(res) {
   const cc = res.headers.get('cache-control') || '';
   return !/no-store|private/i.test(cc);
 }
+// A response whose validator matches the stored copy is not written again, and the size cap is
+// enforced on the first write after start-up and then every 10th write, not after every write.
+const CAP = 80;
+let writes = 0;
 async function put(req, res) {
   try {
     const c = await caches.open(VERSION);
+    const tag = res.headers.get('etag');
+    if (tag) {
+      const old = await c.match(req);
+      if (old && old.headers.get('etag') === tag) return;
+    }
     let stored = res;
     // cache.put rejects redirected responses, so keep a same-URL copy.
     if (res.redirected) {
@@ -32,10 +41,12 @@ async function put(req, res) {
       stored = new Response(await res.blob(), { status: res.status, statusText: res.statusText, headers: headers });
     }
     await c.put(req, stored);
+    if (writes++ % 10) return;
     const keys = await c.keys();
-    if (keys.length > 80) {
-      const extra = keys.find((k) => !SHELL.includes(new URL(k.url).pathname));
-      if (extra) await c.delete(extra);
+    let over = keys.length - CAP;
+    for (const k of keys) {
+      if (over <= 0) break;
+      if (!SHELL.includes(new URL(k.url).pathname)) { await c.delete(k); over--; }
     }
   } catch (e) {}
 }
